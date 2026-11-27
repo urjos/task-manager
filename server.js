@@ -1,6 +1,9 @@
 const express = require("express");
 const cors = require("cors");
 const Database = require("better-sqlite3");
+const bcrypt = require("bcryptjs");
+const jwt = require("jsonwebtoken");
+const SECRET = process.env.JWT_SECRET || "dev-secret"; // en producción, variable de entorno
 
 const app = express();
 app.use(cors());
@@ -14,6 +17,57 @@ db.exec(`
     done INTEGER NOT NULL DEFAULT 0
   )
 `);
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL
+  )
+`);
+
+app.post("/api/auth/register", async (req, res) => {
+  const { email, password } = req.body;
+  if (!email || !password || password.length < 6) {
+    return res.status(400).json({ error: "Datos inválidos" });
+  }
+  try {
+    const hash = await bcrypt.hash(password, 10);
+    db.prepare("INSERT INTO users (email, password_hash) VALUES (?, ?)").run(
+      email.toLowerCase(),
+      hash,
+    );
+    res.status(201).json({ message: "Usuario creado" });
+  } catch {
+    res.status(409).json({ error: "El email ya está registrado" });
+  }
+});
+
+app.post("/api/auth/login", async (req, res) => {
+  const { email, password } = req.body;
+  const user = db
+    .prepare("SELECT * FROM users WHERE email = ?")
+    .get((email || "").toLowerCase());
+  if (!user || !(await bcrypt.compare(password || "", user.password_hash))) {
+    return res.status(401).json({ error: "Credenciales incorrectas" });
+  }
+  const token = jwt.sign({ sub: user.id }, SECRET, { expiresIn: "1h" });
+  res.json({ token });
+});
+
+function auth(req, res, next) {
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ error: "No autenticado" });
+  try {
+    req.user = jwt.verify(token, SECRET);
+    next();
+  } catch {
+    res.status(401).json({ error: "Token inválido o expirado" });
+  }
+}
+
+app.use("/api/tasks", auth);
 
 app.get("/api/tasks", (req, res) => {
   const rows = db.prepare("SELECT * FROM tasks ORDER BY id DESC").all();
